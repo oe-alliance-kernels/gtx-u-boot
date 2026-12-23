@@ -426,6 +426,9 @@ static int event_ready(struct xhci_ctrl *ctrl)
  * @param expected	TRB type expected from Event TRB
  * @return pointer to event trb
  */
+/* transfers wait this long; usb storage shortens it while probing a slow bridge */
+unsigned long xhci_transfer_timeout = XHCI_TIMEOUT;
+
 union xhci_trb *xhci_wait_for_event(struct xhci_ctrl *ctrl, trb_type expected)
 {
 	trb_type type;
@@ -459,7 +462,8 @@ union xhci_trb *xhci_wait_for_event(struct xhci_ctrl *ctrl, trb_type expected)
 				le32_to_cpu(event->generic.field[3]));
 
 		xhci_acknowledge_event(ctrl);
-	} while (get_timer(ts) < XHCI_TIMEOUT);
+	} while (get_timer(ts) < (expected == TRB_TRANSFER ?
+				   xhci_transfer_timeout : XHCI_TIMEOUT));
 
 	if (expected == TRB_TRANSFER)
 		return NULL;
