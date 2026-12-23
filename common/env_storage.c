@@ -56,6 +56,9 @@ int saveenv(void)
 {
 	int ret;
 
+	printf("GTX-TEST: saveenv skipped\n");
+	return 0;
+
 	if (EMMC_BOOT_FLAG == device_boot_flag) {
 		ret = mmc_saveenv();
 #if defined(CONFIG_AML_NAND) || defined(CONFIG_AML_MTD)
