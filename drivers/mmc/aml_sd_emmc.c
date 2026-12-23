@@ -1093,7 +1093,7 @@ static const struct mmc_ops aml_sd_emmc_ops = {
 #ifdef MMC_ADJ_FIXED
 	.calibration = aml_sd_calibration,
 	.refix = aml_sd_retry_refix,
-	.calc_fixed_adj = set_emmc_calc_fixed_adj,
+	/* tune the eMMC delay like the GTX Combo factory loader instead of a fixed value */
 #endif
 #ifdef MMC_ADJ_FIX_CALC
 	.calc = aml_fixdiv_calc,
