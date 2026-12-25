@@ -56,6 +56,8 @@
 #include <linux/sizes.h>
 #include <asm-generic/gpio.h>
 #include <dm.h>
+#include <usb.h>
+#include <command.h>
 #ifdef CONFIG_AML_SPIFC
 #include <amlogic/spifc.h>
 #endif
@@ -594,12 +596,20 @@ U_BOOT_DEVICES(meson_pwm) = {
 };
 #endif /*end CONFIG_PWM_MESON*/
 
+/* Saved by start.S when the factory boot loader starts this one with go: its SCTLR has the MMU on. */
+extern unsigned long gtx_chain_ctx[21];
+
+static int gtx_chained(void)
+{
+	return gtx_chain_ctx[16] & 1;
+}
+
 int board_init(void)
 {
     //Please keep CONFIG_AML_V2_FACTORY_BURN at first place of board_init
     //As NOT NEED other board init If USB BOOT MODE
 #ifdef CONFIG_AML_V2_FACTORY_BURN
-	if ((0x1b8ec003 != readl(P_PREG_STICKY_REG2)) && (0x1b8ec004 != readl(P_PREG_STICKY_REG2))) {
+	if (!gtx_chained() && (0x1b8ec003 != readl(P_PREG_STICKY_REG2)) && (0x1b8ec004 != readl(P_PREG_STICKY_REG2))) {
 				aml_try_factory_usb_burning(0, gd->bd);
 	}
 #endif// #ifdef CONFIG_AML_V2_FACTORY_BURN
@@ -676,8 +686,29 @@ void aml_config_dtb(void)
 }
 
 #ifdef CONFIG_BOARD_LATE_INIT
+/*
+ * Started by the factory boot loader: only look for a USB system and hand the
+ * rest back, leave everything else as the factory boot loader set it up.
+ */
+static void gtx_chain_setup(void)
+{
+	static const char *const internal[] = {"gtx_emmc", "gtx_stock", "gtx_atv", "storeboot"};
+	int i;
+
+	setenv("bootdelay", "0");
+	setenv("preboot", NULL);
+	setenv("bootcmd", getenv("gtx_bootcmd") ? "run gtx_bootcmd" : "gtxreturn");
+	for (i = 0; i < ARRAY_SIZE(internal); i++)
+		if (getenv(internal[i]))
+			setenv(internal[i], "gtxreturn");
+}
+
 int board_late_init(void)
 {
+	if (gtx_chained()) {
+		gtx_chain_setup();
+		return 0;
+	}
 	TE(__func__);
 		//update env before anyone using it
 		run_command("get_rebootmode; echo reboot_mode=${reboot_mode}; "\
@@ -750,6 +781,34 @@ int board_late_init(void)
 	return 0;
 }
 #endif
+
+/* Keep clear of the factory boot loader, it gets control back through gtxreturn. */
+#define GTX_RAM_TOP	0x70000000UL
+
+ulong board_get_usable_ram_top(ulong total_size)
+{
+	return gd->ram_top < GTX_RAM_TOP ? gd->ram_top : GTX_RAM_TOP;
+}
+
+extern void gtx_chain_return(void);
+
+static int do_gtxreturn(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[])
+{
+	printf("Back to the factory boot loader\n");
+#ifdef CONFIG_CMD_USB
+	usb_stop();
+#endif
+	disable_interrupts();
+	dcache_disable();
+	gtx_chain_return();
+	return CMD_RET_FAILURE;
+}
+
+U_BOOT_CMD(
+	gtxreturn, 1, 0, do_gtxreturn,
+	"return to the factory boot loader that started this one",
+	""
+);
 
 #ifdef CONFIG_AML_TINY_USBTOOL
 int usb_get_update_result(void)

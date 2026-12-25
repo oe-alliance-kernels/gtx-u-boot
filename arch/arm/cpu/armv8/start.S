@@ -46,6 +46,48 @@ _bss_end_ofs:
 
 reset:
 	/*
+	 * The GTX Combo factory boot loader calls this one through "go", with
+	 * its MMU and caches on. Keep its state for gtx_chain_return and write
+	 * its cached data to memory before anything invalidates the cache.
+	 */
+	adrp	x9, gtx_chain_ctx
+	add	x9, x9, :lo12:gtx_chain_ctx
+	stp	x18, x19, [x9, #0]
+	stp	x20, x21, [x9, #16]
+	stp	x22, x23, [x9, #32]
+	stp	x24, x25, [x9, #48]
+	stp	x26, x27, [x9, #64]
+	stp	x28, x29, [x9, #80]
+	mov	x10, sp
+	stp	x30, x10, [x9, #96]
+	mrs	x10, daif
+	mrs	x11, CurrentEL
+	lsr	x11, x11, #2
+	stp	x10, x11, [x9, #112]
+	cmp	x11, #2
+	b.ne	91f
+	mrs	x10, sctlr_el2
+	mrs	x11, ttbr0_el2
+	stp	x10, x11, [x9, #128]
+	mrs	x10, tcr_el2
+	mrs	x11, mair_el2
+	stp	x10, x11, [x9, #144]
+	mrs	x10, vbar_el2
+	str	x10, [x9, #160]
+	b	92f
+91:	cmp	x11, #1
+	b.ne	92f
+	mrs	x10, sctlr_el1
+	mrs	x11, ttbr0_el1
+	stp	x10, x11, [x9, #128]
+	mrs	x10, tcr_el1
+	mrs	x11, mair_el1
+	stp	x10, x11, [x9, #144]
+	mrs	x10, vbar_el1
+	str	x10, [x9, #160]
+92:	bl	__asm_flush_dcache_all
+
+	/*
 	 * Could be EL3/EL2/EL1, Initial State:
 	 * Little Endian, MMU Disabled, i/dCache Disabled
 	 */
@@ -259,3 +301,72 @@ ENTRY(c_runtime_cpu_setup)
 
 	ret
 ENDPROC(c_runtime_cpu_setup)
+
+/*
+ * Give control back to the factory boot loader as if "go" returned 0. The
+ * caller has stopped the devices and turned this one's MMU and caches off.
+ */
+ENTRY(gtx_chain_return)
+	bl	__asm_invalidate_dcache_all
+	bl	__asm_invalidate_icache_all
+	bl	__asm_invalidate_tlb_all
+	adrp	x9, gtx_chain_ctx
+	add	x9, x9, :lo12:gtx_chain_ctx
+	ldr	x11, [x9, #120]
+	cmp	x11, #2
+	b.ne	93f
+	ldp	x10, x11, [x9, #144]
+	msr	tcr_el2, x10
+	msr	mair_el2, x11
+	ldr	x10, [x9, #136]
+	msr	ttbr0_el2, x10
+	isb
+	tlbi	alle2
+	dsb	sy
+	isb
+	ldr	x10, [x9, #160]
+	msr	vbar_el2, x10
+	ldr	x10, [x9, #128]
+	msr	sctlr_el2, x10
+	isb
+	b	94f
+93:	cmp	x11, #1
+	b.ne	95f
+	ldp	x10, x11, [x9, #144]
+	msr	tcr_el1, x10
+	msr	mair_el1, x11
+	ldr	x10, [x9, #136]
+	msr	ttbr0_el1, x10
+	isb
+	tlbi	vmalle1
+	dsb	sy
+	isb
+	ldr	x10, [x9, #160]
+	msr	vbar_el1, x10
+	ldr	x10, [x9, #128]
+	msr	sctlr_el1, x10
+	isb
+94:	ic	iallu
+	dsb	sy
+	isb
+	ldr	x10, [x9, #112]
+	msr	daif, x10
+	ldp	x18, x19, [x9, #0]
+	ldp	x20, x21, [x9, #16]
+	ldp	x22, x23, [x9, #32]
+	ldp	x24, x25, [x9, #48]
+	ldp	x26, x27, [x9, #64]
+	ldp	x28, x29, [x9, #80]
+	ldp	x30, x10, [x9, #96]
+	mov	sp, x10
+	mov	x0, #0
+	ret
+95:	b	95b
+ENDPROC(gtx_chain_return)
+
+	.pushsection .data
+	.align	3
+	.globl	gtx_chain_ctx
+gtx_chain_ctx:
+	.fill	21, 8, 0
+	.popsection
