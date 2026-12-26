@@ -113,8 +113,6 @@ struct us_data {
 
 	unsigned int	flags;			/* from filter initially */
 #	define USB_READY	(1 << 0)
-#	define USB_NO_CBW	(1 << 1)	/* last command block was not taken */
-#	define USB_QUICK	(1 << 2)	/* probe with short timeouts and no retries */
 	unsigned char	ifnum;			/* interface number */
 	unsigned char	ep_in;			/* in endpoint */
 	unsigned char	ep_out;			/* out ....... */
@@ -218,22 +216,6 @@ static unsigned int usb_get_max_lun(struct us_data *us)
  * to the user if mode = 1
  * returns current device or -1 if no
  */
-#ifdef CONFIG_USB_XHCI
-extern unsigned long xhci_transfer_timeout;
-#define QUICK_TIMEOUT	800
-#define FULL_TIMEOUT	5000
-#endif
-
-/*
- * The internal VIA SATA bridge (2109:0715) of the GTX Combo needs up to 85 s to
- * fail every command when no disk is attached. With a disk it answers at once.
- */
-static int usb_stor_quick(struct usb_device *dev)
-{
-	return dev->descriptor.idVendor == 0x2109 &&
-	       dev->descriptor.idProduct == 0x0715;
-}
-
 int usb_stor_scan(int mode)
 {
 	unsigned char i;
@@ -262,19 +244,21 @@ int usb_stor_scan(int mode)
 		if (dev == NULL)
 			break; /* no more devices available */
 
+		/*
+		 * The internal SATA bay of the GTX Combo (VIA bridge 2109:0715) never
+		 * holds a boot medium. Without a disk it fails every command slowly,
+		 * with some disks it gives read errors: leave it to Linux.
+		 */
+		if (dev->descriptor.idVendor == 0x2109 &&
+		    dev->descriptor.idProduct == 0x0715)
+			continue;
+
 		if (usb_storage_probe(dev, 0, &usb_stor[usb_max_devs])) {
 			/* OK, it's a storage device.  Iterate over its LUNs
 			 * and populate `usb_dev_desc'.
 			 */
 			int lun, max_lun, start = usb_max_devs;
-			int quick = usb_stor_quick(dev);
 
-			if (quick) {
-				usb_stor[start].flags |= USB_QUICK;
-#ifdef CONFIG_USB_XHCI
-				xhci_transfer_timeout = QUICK_TIMEOUT;
-#endif
-			}
 			max_lun = usb_get_max_lun(&usb_stor[usb_max_devs]);
 			for (lun = 0;
 			     lun <= max_lun && usb_max_devs < USB_MAX_STOR_DEV;
@@ -284,12 +268,6 @@ int usb_stor_scan(int mode)
 				    &usb_dev_desc[usb_max_devs]) == 1) {
 					usb_max_devs++;
 				}
-			}
-			if (quick) {
-				usb_stor[start].flags &= ~USB_QUICK;
-#ifdef CONFIG_USB_XHCI
-				xhci_transfer_timeout = FULL_TIMEOUT;
-#endif
 			}
 		}
 		/* if storage device */
@@ -708,10 +686,8 @@ static int usb_stor_BBB_transport(ccb *srb, struct us_data *us)
 		debug("failed to send CBW status %ld\n",
 		      us->pusb_dev->status);
 		usb_stor_BBB_reset(us);
-		us->flags |= USB_NO_CBW;
 		return USB_STOR_TRANSPORT_FAILED;
 	}
-	us->flags &= ~USB_NO_CBW;
 	if (!(us->flags & USB_READY))
 		_mdelay(5);
 	pipein = usb_rcvbulkpipe(us->pusb_dev, us->ep_in);
@@ -927,7 +903,7 @@ do_retry:
 static int usb_inquiry(ccb *srb, struct us_data *ss)
 {
 	int retry, i;
-	retry = ss->flags & USB_QUICK ? 1 : 5;
+	retry = 5;
 	do {
 		if (ss->pusb_dev->connect_status == 0)
 			return -1;
@@ -971,7 +947,7 @@ static int usb_request_sense(ccb *srb, struct us_data *ss)
 
 static int usb_test_unit_ready(ccb *srb, struct us_data *ss)
 {
-	int retries = ss->flags & USB_QUICK ? 0 : 10;
+	int retries = 10;
 	do {
 		if (ss->pusb_dev->connect_status == 0)
 			return -1;
@@ -1016,9 +992,6 @@ static int usb_read_capacity(ccb *srb, struct us_data *ss)
 		srb->cmdlen = 12;
 		if (ss->transport(srb, ss) == USB_STOR_TRANSPORT_GOOD)
 			return 0;
-		/* a bridge without a disk stops taking commands, more tries only wait */
-		if ((ss->flags & USB_QUICK) && (ss->flags & USB_NO_CBW))
-			break;
 	} while (retry--);
 
 	return -1;
@@ -1433,22 +1406,10 @@ int usb_stor_get_info(struct usb_device *dev, struct us_data *ss,
 	memset(pccb->pdata, 0, 8);
 	if (usb_read_capacity(pccb, ss) != 0) {
 		printf("READ_CAP ERROR\n");
-		if (ss->flags & USB_QUICK) {
-			/* the bridge has no disk: skip it */
-			ss->flags &= ~USB_READY;
-			return 0;
-		}
 		cap[0] = 2880;
 		cap[1] = 0x200;
 	}
 	ss->flags &= ~USB_READY;
-	if (ss->flags & USB_QUICK) {
-		/* a disk is there: reading it may take longer than the probe limit */
-		ss->flags &= ~USB_QUICK;
-#ifdef CONFIG_USB_XHCI
-		xhci_transfer_timeout = FULL_TIMEOUT;
-#endif
-	}
 	debug("Read Capacity returns: 0x%x, 0x%x\n", cap[0], cap[1]);
 #if 0
 	if (cap[0] > (0x200000 * 10)) /* greater than 10 GByte */
